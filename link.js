@@ -221,5 +221,5 @@
   }
 
   addEventListener("pagehide", close);
-  window.SumoRoom = { kind: () => "room", home: () => HOME, start, state: () => state, games, host, join, card, close, send, kick, take };
+  window.SumoRoom = { kind: () => "room", home: () => HOME, busy: () => !!game, start, state: () => state, games, host, join, card, close, send, kick, take };
 })();
