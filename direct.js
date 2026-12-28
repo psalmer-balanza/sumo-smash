@@ -31,7 +31,7 @@
   // ---- getting in and out
   function open(g, id) {
     close();
-    why = ""; game = g; g.links = new Map(); g.gone = new Set(); g.asked = new Set(); g.loose = []; g.at = now(); g.tries = g.dials = 0;
+    why = ""; game = g; g.links = new Map(); g.gone = new Set(); g.asked = new Set(); g.loose = []; g.age = 0; g.tries = g.dials = 0;
     dial(g);
     if (typeof RTCPeerConnection !== "function" || !window.peerjs) { g.broken = true; return; }
     peer = new window.peerjs.Peer(id, { debug: 0, config: { iceServers: ICE }, ...window.SumoPeerServer });
@@ -53,7 +53,7 @@
   /** The code is safe to show once either service knows it; the relay alone only counts when the other one stays silent. */
   function ready() {
     const g = game;
-    return !!g && (g.known || (g.wired && (g.broken || now() - g.at > 5000)));
+    return !!g && (g.known || (g.wired && (g.broken || g.age > 5000)));
   }
 
   function fail(g, text) {
@@ -79,7 +79,7 @@
   function join(code) {
     const c = clean(code);
     if (!able() || c.length !== 5) return 0;
-    const g = { host: false, code: c, id: 2 + random(1)[0] % 2147480000, asking: -1e9 };
+    const g = { host: false, code: c, id: 2 + random(1)[0] % 2147480000, askedAt: -1 };
     open(g, "sumosmash-guest-" + [...random(4)].map(n => n.toString(36)).join(""));
     if (peer) peer.on("open", () => {
       if (game !== g || g.up || g.links.size) return;
@@ -281,9 +281,10 @@
   }
 
   setInterval(() => {
-    const t = now(), slept = t - ticked > 4000, g = game;      // this page was asleep, so silence proves nothing
+    const t = now(), gap = t - ticked, slept = gap > 4000, g = game;   // this page was asleep, so silence proves nothing
     ticked = t;
     if (!g) return;
+    g.age += Math.min(gap, 1500);                              // a page too busy to listen has not waited
     for (const [id, l] of [...g.links]) {
       if (!l.up) continue;
       if (slept) l.seen = t;
@@ -292,12 +293,12 @@
       else g.dirty = true;
     }
     flush();
-    if (g.host) { if (!ready() && t - g.at > 10000) fail(g, NO_SERVER); return; }
+    if (g.host) { if (!ready() && g.age > 10000) fail(g, NO_SERVER); return; }
     if (g.up) return;
-    if (g.wired && (g.broken || t - g.at > HEAD_START)) { say({ hi: 1 }); if (g.asking < 0) g.asking = t; }
-    if (g.nobody && g.asking > 0 && t - g.asking > 5000) fail(g, NOBODY);
-    else if (g.broken && !g.known && !g.wired && t - g.at > 10000) fail(g, NO_SERVER);
-    else if (t - g.at > PATIENCE) fail(g, NO_WAY);
+    if (g.wired && (g.broken || g.age > HEAD_START)) { say({ hi: 1 }); if (g.askedAt < 0) g.askedAt = g.age; }
+    if (g.nobody && g.askedAt >= 0 && g.age - g.askedAt > 5000) fail(g, NOBODY);
+    else if (g.broken && !g.known && !g.wired && g.age > 10000) fail(g, NO_SERVER);
+    else if (g.age > PATIENCE) fail(g, NO_WAY);
   }, 1000);
 
   // Called by the engine every frame: sends what is due on the relay and hands over what came in, one item per line.
