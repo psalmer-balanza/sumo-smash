@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sumo Smash</title>
+<meta name="claude:search" content="A 3D sumo wrestling game played in the browser. Two to four heavy wrestlers shove, grab, slap and charge each other with real physics, fall over, and get up on their own, while tables, screens, lanterns and walls break around them. Play alone against the computer, on one computer with gamepads, or online with friends. Physics fighting game, ragdoll wrestling.">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lilita+One&display=swap">
+<style>
+:root { color-scheme: dark; --ink: #14121d; --paper: #fbf3e2; --red: #d63b2a; --gold: #f2b134; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); color: var(--paper); font: 18px/1.4 "Lilita One", "Arial Rounded MT Bold", system-ui, sans-serif; touch-action: none; }
+#canvas { display: block; outline: none; }
+#front { position: fixed; inset: 0; display: grid; align-content: end; padding: clamp(20px, 5vw, 64px); background: linear-gradient(0deg, rgb(20 18 29 / .94) 0%, rgb(20 18 29 / .35) 45%, rgb(20 18 29 / .1) 100%), url(fight.jpg) 50% 35% / cover var(--ink); transition: opacity .4s; }
+#front.done { opacity: 0; pointer-events: none; }
+h1 { margin: 0 0 10px; font-weight: 400; font-size: clamp(48px, 10vw, 118px); line-height: .95; text-shadow: 0 5px 0 rgb(20 18 29 / .8); }
+#bar { height: 18px; max-width: 760px; border-radius: 9px; background: rgb(251 243 226 / .2); overflow: hidden; }
+#fill { height: 100%; width: 0; border-radius: 9px; background: var(--red); transition: width .2s linear; }
+#say { margin: 12px 0 0; min-height: 1.4em; max-width: 760px; color: var(--gold); }
+#say.bad { font-size: 21px; color: var(--paper); }
+button { margin-top: 14px; justify-self: start; border: 0; border-radius: 14px; padding: 12px 26px; font: inherit; font-size: 22px; color: var(--paper); background: var(--red); cursor: pointer; }
+button:focus-visible { outline: 4px solid var(--gold); outline-offset: 2px; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { #front, #fill { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0">This game needs a browser that can draw 3D graphics.</canvas>
+<main id="front">
+  <h1>Sumo Smash</h1>
+  <div id="bar" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><div id="fill"></div></div>
+  <p id="say" role="status">Loading</p>
+  <button id="again" hidden>Try again</button>
+</main>
+<script src="link.js"></script>
+<script src="peerjs.min.js"></script>
+<script src="direct.js"></script>
+<script src="index.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const front = $("front"), fill = $("fill"), say = $("say"), bar = $("bar");
+  const mb = n => (n / 1048576).toFixed(0);
+
+  const fail = text => {
+    front.classList.remove("done");
+    bar.hidden = true; $("again").hidden = false;
+    say.className = "bad"; say.textContent = text;
+  };
+  let up = false;
+  addEventListener("unhandledrejection", e => { if (!up) { console.error(e.reason); lost(); } });
+  const lost = () => fail("Some of the game files did not load. Check the connection and try again.");
+  $("again").addEventListener("click", () => location.reload());
+
+  // on a Claude page players meet in its live room, anywhere else their browsers connect straight to each other
+  if ((window.claude && window.claude.use) || /(^|\.)claude(usercontent)?\.(ai|com)$/.test(location.hostname)) {
+    window.SumoLink = SumoRoom;
+    SumoRoom.start(async () => window.claude && window.claude.use ? window.claude.use("room") : null);
+  } else window.SumoLink = SumoDirect;
+
+  const missing = Engine.getMissingFeatures({ threads: false });
+  if (missing.length) fail("This browser can't run the game. Missing: " + missing.join(", ") + ". A current Chrome, Edge or Firefox works.");
+  else {
+    let all = 1, had = 0, engineHad = 0;
+    const show = () => {
+      const k = Math.min(1, (had + engineHad) / all);
+      fill.style.width = k * 100 + "%"; bar.setAttribute("aria-valuenow", Math.round(k * 100));
+      say.textContent = k < 1 ? `Loading ${mb(had + engineHad)} of ${mb(all)} MB` : "Starting";
+    };
+    // one file, counted as it comes in, with two more tries
+    const get = async (path, tries = 3) => {
+      let mine = 0;
+      try {
+        const r = await fetch(path);
+        if (!r.ok) throw new Error(path + " answered " + r.status);
+        const parts = [], reader = r.body.getReader();
+        for (let c; !(c = await reader.read()).done;) { parts.push(c.value); mine += c.value.length; had += c.value.length; show(); }
+        return new Uint8Array(await new Blob(parts).arrayBuffer());
+      } catch (e) {
+        had -= mine;
+        if (tries < 2) throw e;
+        await new Promise(r => setTimeout(r, 600));
+        return get(path, tries - 1);
+      }
+    };
+    // models come as lists of numbers and go back into the block of bytes the game reads
+    const pack = rows => {
+      const b = new ArrayBuffer(rows[0].bytes), kinds = { f32: Float32Array, i32: Int32Array, u8: Uint8Array };
+      for (const r of rows.slice(1)) new kinds[r.kind](b, r.at, r.values.length).set(r.values);
+      return new Uint8Array(b);
+    };
+    const load = async () => {
+      const list = await (await fetch("data/files.json")).json();
+      all = list.reduce((n, f) => n + f.size, 0);
+      const engine = new Engine({ canvas: $("canvas"), canvasResizePolicy: 2, focusCanvas: true, executable: "index", args: [],
+        fileSizes: { "index.wasm": list.find(f => f.path === "index.wasm").size }, onProgress(n) { engineHad = n; show(); }, gdextensionLibs: [], experimentalVK: false, ensureCrossOriginIsolationHeaders: false, godotPoolSize: 0, emscriptenPoolSize: 0 });
+      const code = engine.init("index"), put = [], queue = list.filter(f => f.path !== "index.wasm");
+      const next = async () => {
+        for (let f; (f = queue.shift());) {
+          const b = await get(f.path);
+          if (!f.path.startsWith("data/")) { put.push([f.path, b]); continue; }
+          const rows = JSON.parse(new TextDecoder().decode(b));
+          if (rows[0].text !== undefined) for (const t of rows) put.push([t.path, new TextEncoder().encode(t.text)]);
+          else put.push([rows[0].path, pack(rows)]);
+        }
+      };
+      await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(next));
+      await code;
+      for (const [path, bytes] of put) engine.copyToFS("/" + path, bytes);
+      await engine.start({ args: [] });
+    };
+    load()
+      .then(() => { up = true; front.classList.add("done"); $("canvas").focus(); setTimeout(() => { front.hidden = true; }, 500); })
+      .catch(e => { console.error(e); lost(); });
+  }
+}
+</script>
+</body>
+</html>
